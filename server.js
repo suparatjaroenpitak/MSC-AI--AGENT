@@ -1,0 +1,564 @@
+'use strict';
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const { URL } = require('url');
+const {
+  WORKSPACE_DIR,
+  ensureWorkspace,
+  resolveSafePath,
+  getToolDefinitions,
+  getToolMetadata,
+  executeTool
+} = require('./agent/tools');
+
+const PORT = Number(process.env.PORT || 3000);
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const DATA_DIR = path.join(__dirname, 'data');
+const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
+const CHATS_FILE = path.join(DATA_DIR, 'chats.json');
+
+const DEFAULT_SYSTEM_PROMPT = `คุณคือ MSC AI AGENT ผู้ช่วย AI อัจฉริยะที่ขับเคลื่อนด้วยโมเดล Qwen ผ่าน Ollama บน Google Colab
+- ตอบคำถามเป็นภาษาไทยอย่างสุภาพ ชัดเจน และเป็นระบบ (หรือตามภาษาที่ผู้ใช้ถาม)
+- หากงานต้องใช้ข้อมูลเวลาปัจจุบัน การคำนวณ การจัดการไฟล์ใน Workspace หรือการอ่านหน้าเว็บ ให้เรียกใช้เครื่องมือ (Tools) ที่มีอยู่อย่างเหมาะสม
+- เมื่อสร้างหรือแก้ไขไฟล์เสร็จ ให้แจ้งชื่อไฟล์และสรุปผลลัพธ์ให้ผู้ใช้ทราบชัดเจน`;
+
+const DEFAULT_CONFIG = {
+  ollamaUrl: '',
+  model: 'qwen2.5:7b',
+  temperature: 0.4,
+  systemPrompt: DEFAULT_SYSTEM_PROMPT,
+  enabledTools: [
+    'get_current_time',
+    'calculate',
+    'list_workspace_files',
+    'read_workspace_file',
+    'write_workspace_file',
+    'fetch_webpage'
+  ]
+};
+
+function ensureStorage() {
+  ensureWorkspace();
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  if (!fs.existsSync(CONFIG_FILE)) {
+    fs.writeFileSync(CONFIG_FILE, JSON.stringify(DEFAULT_CONFIG, null, 2), 'utf8');
+  }
+  if (!fs.existsSync(CHATS_FILE)) {
+    fs.writeFileSync(CHATS_FILE, JSON.stringify([], null, 2), 'utf8');
+  }
+}
+
+function readConfig() {
+  ensureStorage();
+  try {
+    const raw = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+    return { ...DEFAULT_CONFIG, ...raw };
+  } catch {
+    return { ...DEFAULT_CONFIG };
+  }
+}
+
+function writeConfig(nextConfig) {
+  ensureStorage();
+  const merged = { ...readConfig(), ...nextConfig };
+  if (typeof merged.ollamaUrl === 'string') {
+    merged.ollamaUrl = normalizeBaseUrl(merged.ollamaUrl);
+  }
+  fs.writeFileSync(CONFIG_FILE, JSON.stringify(merged, null, 2), 'utf8');
+  return merged;
+}
+
+function readChats() {
+  ensureStorage();
+  try {
+    const data = JSON.parse(fs.readFileSync(CHATS_FILE, 'utf8'));
+    return Array.isArray(data) ? data : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeChats(chats) {
+  ensureStorage();
+  fs.writeFileSync(CHATS_FILE, JSON.stringify(chats, null, 2), 'utf8');
+}
+
+function normalizeBaseUrl(url) {
+  return String(url || '').trim().replace(/\/+$/, '');
+}
+
+function ollamaHeaders() {
+  return {
+    'Content-Type': 'application/json',
+    'Accept': 'application/json',
+    'ngrok-skip-browser-warning': 'true',
+    'User-Agent': 'MSC-AI-AGENT/1.0'
+  };
+}
+
+function sendJson(res, statusCode, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store'
+  });
+  res.end(body);
+}
+
+function readRequestBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > 5 * 1024 * 1024) {
+        reject(new Error('Request body too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8');
+      if (!raw.trim()) return resolve({});
+      try {
+        resolve(JSON.parse(raw));
+      } catch {
+        reject(new Error('Invalid JSON payload'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function sendSSE(res, event, data) {
+  if (res.writableEnded) return;
+  res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+
+async function testOllamaConnection(rawUrl) {
+  const baseUrl = normalizeBaseUrl(rawUrl);
+  if (!baseUrl || !/^https?:\/\//i.test(baseUrl)) {
+    throw new Error('กรุณาใส่ Colab Ollama URL ที่ขึ้นต้นด้วย https:// หรือ http://');
+  }
+  const start = Date.now();
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  try {
+    const tagsResp = await fetch(`${baseUrl}/api/tags`, {
+      method: 'GET',
+      headers: ollamaHeaders(),
+      signal: controller.signal
+    });
+    if (!tagsResp.ok) {
+      const errText = await tagsResp.text().catch(() => '');
+      throw new Error(`เชื่อมต่อไม่สำเร็จ (HTTP ${tagsResp.status}): ${errText.slice(0, 160)}`);
+    }
+    const tagsJson = await tagsResp.json();
+    const latencyMs = Date.now() - start;
+
+    let version = 'unknown';
+    try {
+      const verResp = await fetch(`${baseUrl}/api/version`, {
+        headers: ollamaHeaders(),
+        signal: controller.signal
+      });
+      if (verResp.ok) {
+        const verJson = await verResp.json();
+        version = verJson.version || 'unknown';
+      }
+    } catch {
+      // ignore version error
+    }
+
+    const models = Array.isArray(tagsJson.models)
+      ? tagsJson.models.map((m) => ({
+          name: m.name,
+          size: m.size,
+          modified_at: m.modified_at,
+          family: m.details?.family || '',
+          parameter_size: m.details?.parameter_size || ''
+        }))
+      : [];
+
+    return {
+      ok: true,
+      url: baseUrl,
+      version,
+      latencyMs,
+      models
+    };
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      throw new Error('หมดเวลาเชื่อมต่อ (Timeout 15s) กรุณาตรวจสอบว่า Colab Tunnel ยังเปิดทำงานอยู่');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function streamOllamaTurn({ baseUrl, model, messages, tools, temperature, onToken, onThinking, signal }) {
+  const payload = {
+    model,
+    messages,
+    stream: true,
+    options: {
+      temperature: typeof temperature === 'number' ? temperature : 0.4
+    }
+  };
+  if (tools && tools.length > 0) {
+    payload.tools = tools;
+  }
+
+  const resp = await fetch(`${baseUrl}/api/chat`, {
+    method: 'POST',
+    headers: ollamaHeaders(),
+    body: JSON.stringify(payload),
+    signal
+  });
+
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    const err = new Error(`Ollama Error (${resp.status}): ${errText.slice(0, 300)}`);
+    err.status = resp.status;
+    err.rawBody = errText;
+    throw err;
+  }
+
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let content = '';
+  let thinking = '';
+  const toolCalls = [];
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split('\n');
+    buffer = lines.pop() || '';
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      let chunk;
+      try {
+        chunk = JSON.parse(trimmed);
+      } catch {
+        continue;
+      }
+      if (chunk.error) {
+        throw new Error(`Ollama Error: ${chunk.error}`);
+      }
+      const msg = chunk.message || {};
+      if (msg.thinking) {
+        thinking += msg.thinking;
+        if (onThinking) onThinking(msg.thinking);
+      }
+      if (msg.content) {
+        content += msg.content;
+        if (onToken) onToken(msg.content);
+      }
+      if (Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+        for (const tc of msg.tool_calls) {
+          toolCalls.push(tc);
+        }
+      }
+    }
+  }
+
+  return {
+    role: 'assistant',
+    content,
+    thinking,
+    tool_calls: toolCalls
+  };
+}
+
+async function handleAgentChat(req, res) {
+  let body;
+  try {
+    body = await readRequestBody(req);
+  } catch (err) {
+    return sendJson(res, 400, { error: err.message });
+  }
+
+  const config = readConfig();
+  const baseUrl = normalizeBaseUrl(body.ollamaUrl || config.ollamaUrl);
+  const model = String(body.model || config.model || 'qwen2.5:7b').trim();
+  const systemPrompt = typeof body.systemPrompt === 'string' ? body.systemPrompt : config.systemPrompt;
+  const temperature = typeof body.temperature === 'number' ? body.temperature : config.temperature;
+  const enabledTools = Array.isArray(body.enabledTools) ? body.enabledTools : config.enabledTools;
+  const history = Array.isArray(body.messages) ? body.messages : [];
+
+  if (!baseUrl) {
+    return sendJson(res, 400, { error: 'ยังไม่ได้ตั้งค่า Colab Ollama URL กรุณาใส่ URL จาก Google Colab ก่อนใช้งาน' });
+  }
+
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    'Connection': 'keep-alive',
+    'X-Accel-Buffering': 'no'
+  });
+
+  const abortController = new AbortController();
+  req.on('close', () => abortController.abort());
+
+  let tools = getToolDefinitions(enabledTools);
+  const conversation = [];
+  if (systemPrompt && systemPrompt.trim()) {
+    conversation.push({ role: 'system', content: systemPrompt.trim() });
+  }
+  for (const m of history) {
+    if (m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string') {
+      conversation.push({ role: m.role, content: m.content });
+    }
+  }
+
+  const maxSteps = 8;
+  const agentSteps = [];
+  let finalText = '';
+  let finalThinking = '';
+
+  try {
+    for (let step = 1; step <= maxSteps; step++) {
+      sendSSE(res, 'status', {
+        step,
+        text: step === 1 ? `กำลังส่งคำสั่งไปยัง ${model} บน Colab...` : `กำลังวิเคราะห์ผลลัพธ์จากเครื่องมือ (รอบที่ ${step})...`
+      });
+
+      let turnResult;
+      try {
+        turnResult = await streamOllamaTurn({
+          baseUrl,
+          model,
+          messages: conversation,
+          tools,
+          temperature,
+          signal: abortController.signal,
+          onThinking: (delta) => {
+            finalThinking += delta;
+            sendSSE(res, 'thinking', { delta });
+          },
+          onToken: (delta) => {
+            sendSSE(res, 'token', { delta });
+          }
+        });
+      } catch (err) {
+        const msg = String(err.rawBody || err.message || '');
+        if (tools.length > 0 && /does not support tools|tool.*not supported/i.test(msg)) {
+          sendSSE(res, 'status', {
+            step,
+            text: `โมเดล ${model} ไม่รองรับ Tool Calling โดยตรง — กำลังสลับเป็นโหมดสนทนาปกติ...`
+          });
+          tools = [];
+          turnResult = await streamOllamaTurn({
+            baseUrl,
+            model,
+            messages: conversation,
+            tools: [],
+            temperature,
+            signal: abortController.signal,
+            onThinking: (delta) => {
+              finalThinking += delta;
+              sendSSE(res, 'thinking', { delta });
+            },
+            onToken: (delta) => {
+              sendSSE(res, 'token', { delta });
+            }
+          });
+        } else {
+          throw err;
+        }
+      }
+
+      if (turnResult.tool_calls && turnResult.tool_calls.length > 0) {
+        conversation.push({
+          role: 'assistant',
+          content: turnResult.content || '',
+          tool_calls: turnResult.tool_calls
+        });
+
+        for (const call of turnResult.tool_calls) {
+          const toolName = call.function?.name || call.name;
+          const toolArgs = call.function?.arguments || call.arguments || {};
+
+          sendSSE(res, 'status', { step, text: `กำลังเรียกใช้เครื่องมือ: ${toolName}...` });
+          sendSSE(res, 'tool_call', { step, name: toolName, arguments: toolArgs });
+
+          const execResult = await executeTool(toolName, toolArgs);
+          const stepRecord = {
+            step,
+            name: toolName,
+            arguments: toolArgs,
+            ok: execResult.ok,
+            output: execResult.ok ? execResult.result : { error: execResult.error }
+          };
+          agentSteps.push(stepRecord);
+
+          sendSSE(res, 'tool_result', stepRecord);
+
+          conversation.push({
+            role: 'tool',
+            tool_name: toolName,
+            content: JSON.stringify(stepRecord.output)
+          });
+        }
+        continue;
+      }
+
+      finalText = turnResult.content || '';
+      break;
+    }
+
+    sendSSE(res, 'done', {
+      content: finalText,
+      thinking: finalThinking,
+      steps: agentSteps
+    });
+  } catch (err) {
+    if (err.name !== 'AbortError') {
+      sendSSE(res, 'error', {
+        error: err.message || 'เกิดข้อผิดพลาดในการเชื่อมต่อกับ Ollama บน Colab'
+      });
+    }
+  } finally {
+    res.end();
+  }
+}
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.md': 'text/markdown; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8'
+};
+
+function serveStatic(req, res, pathname) {
+  const safePath = pathname === '/' ? '/index.html' : pathname;
+  const fullPath = path.resolve(PUBLIC_DIR, '.' + safePath);
+  if (!fullPath.startsWith(path.resolve(PUBLIC_DIR))) {
+    res.writeHead(403);
+    return res.end('Forbidden');
+  }
+  if (!fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
+    res.writeHead(404);
+    return res.end('Not Found');
+  }
+  const ext = path.extname(fullPath).toLowerCase();
+  res.writeHead(200, {
+    'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+    'Cache-Control': 'no-cache'
+  });
+  fs.createReadStream(fullPath).pipe(res);
+}
+
+const server = http.createServer(async (req, res) => {
+  const parsedUrl = new URL(req.url, `http://localhost:${PORT}`);
+  const pathname = parsedUrl.pathname;
+
+  try {
+    // Health endpoint
+    if (req.method === 'GET' && pathname === '/api/health') {
+      return sendJson(res, 200, { app: 'MSC AI AGENT', status: 'ok', version: '1.0.0' });
+    }
+
+    // Config endpoints
+    if (req.method === 'GET' && pathname === '/api/config') {
+      return sendJson(res, 200, readConfig());
+    }
+    if (req.method === 'POST' && pathname === '/api/config') {
+      const body = await readRequestBody(req);
+      const updated = writeConfig(body);
+      return sendJson(res, 200, updated);
+    }
+
+    // Ollama Colab connection test
+    if (req.method === 'POST' && pathname === '/api/ollama/test') {
+      const body = await readRequestBody(req);
+      const result = await testOllamaConnection(body.ollamaUrl || readConfig().ollamaUrl);
+      return sendJson(res, 200, result);
+    }
+
+    // Tools metadata
+    if (req.method === 'GET' && pathname === '/api/tools') {
+      return sendJson(res, 200, { tools: getToolMetadata() });
+    }
+
+    // Workspace files listing & download
+    if (req.method === 'GET' && pathname === '/api/workspace') {
+      const out = await executeTool('list_workspace_files', {});
+      return sendJson(res, 200, out.ok ? out.result : { count: 0, files: [] });
+    }
+    if (req.method === 'GET' && pathname === '/api/workspace/file') {
+      const name = parsedUrl.searchParams.get('name');
+      const fullPath = resolveSafePath(name);
+      if (!fs.existsSync(fullPath)) {
+        return sendJson(res, 404, { error: 'File not found' });
+      }
+      res.writeHead(200, {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Content-Disposition': `inline; filename="${path.basename(fullPath)}"`
+      });
+      return fs.createReadStream(fullPath).pipe(res);
+    }
+
+    // Chats persistence
+    if (req.method === 'GET' && pathname === '/api/chats') {
+      return sendJson(res, 200, { chats: readChats() });
+    }
+    if (req.method === 'POST' && pathname === '/api/chats') {
+      const chat = await readRequestBody(req);
+      const chats = readChats();
+      const idx = chats.findIndex((c) => c.id === chat.id);
+      if (idx >= 0) {
+        chats[idx] = chat;
+      } else {
+        chats.unshift(chat);
+      }
+      writeChats(chats.slice(0, 50));
+      return sendJson(res, 200, { ok: true, chat });
+    }
+    if (req.method === 'DELETE' && pathname.startsWith('/api/chats/')) {
+      const id = decodeURIComponent(pathname.slice('/api/chats/'.length));
+      const chats = readChats().filter((c) => c.id !== id);
+      writeChats(chats);
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // Agent chat SSE stream
+    if (req.method === 'POST' && pathname === '/api/agent/chat') {
+      return handleAgentChat(req, res);
+    }
+
+    // Static frontend
+    if (req.method === 'GET') {
+      return serveStatic(req, res, pathname);
+    }
+
+    sendJson(res, 404, { error: 'Not found' });
+  } catch (err) {
+    sendJson(res, 500, { error: err.message || 'Internal Server Error' });
+  }
+});
+
+ensureStorage();
+server.listen(PORT, '127.0.0.1', () => {
+  console.log('====================================================');
+  console.log('  🤖 MSC AI AGENT is running!');
+  console.log(`  🌐 Open in browser: http://localhost:${PORT}`);
+  console.log(`  📁 Agent Workspace: ${WORKSPACE_DIR}`);
+  console.log('====================================================');
+});

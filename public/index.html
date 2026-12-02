@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MSC AI AGENT — Ollama + Qwen (Colab)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+Thai:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar -->
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-logo">MSC</div>
+        <div class="brand-text">
+          <h1>MSC AI AGENT</h1>
+          <span>Ollama • Qwen • Colab</span>
+        </div>
+      </div>
+
+      <button class="btn-new-chat" id="btnNewChat">
+        <span>＋</span> แชทใหม่
+      </button>
+
+      <div class="sidebar-section">
+        <div class="section-title">ประวัติการสนทนา</div>
+        <div class="chat-list" id="chatList"></div>
+      </div>
+
+      <div class="sidebar-section workspace-section">
+        <div class="section-title-row">
+          <span class="section-title">ไฟล์ใน Workspace</span>
+          <button class="icon-btn-sm" id="btnRefreshWorkspace" title="รีเฟรชรายการไฟล์">↻</button>
+        </div>
+        <div class="workspace-list" id="workspaceList">
+          <div class="empty-hint">ยังไม่มีไฟล์ใน agent_workspace</div>
+        </div>
+      </div>
+
+      <div class="sidebar-footer">
+        <button class="btn-secondary full-width" id="btnOpenGuide">📘 วิธีเชื่อมต่อ Google Colab</button>
+      </div>
+    </aside>
+
+    <!-- Main Area -->
+    <main class="main-area">
+      <!-- Top Bar: Colab Connection -->
+      <header class="topbar">
+        <div class="colab-connect-bar">
+          <div class="status-pill disconnected" id="statusPill" title="สถานะการเชื่อมต่อ Colab Ollama">
+            <span class="status-dot"></span>
+            <span id="statusText">ยังไม่เชื่อมต่อ</span>
+          </div>
+
+          <div class="input-group url-group">
+            <input
+              type="url"
+              id="colabUrlInput"
+              placeholder="วาง Colab Tunnel URL เช่น https://xxxx.trycloudflare.com"
+              autocomplete="off"
+            />
+            <button class="btn-primary" id="btnConnect">เชื่อมต่อ</button>
+          </div>
+
+          <div class="input-group model-group">
+            <select id="modelSelect" title="เลือกโมเดล Qwen จาก Colab">
+              <option value="qwen2.5:7b">qwen2.5:7b</option>
+              <option value="qwen2.5:3b">qwen2.5:3b</option>
+              <option value="qwen2.5:14b">qwen2.5:14b</option>
+              <option value="qwen2.5-coder:7b">qwen2.5-coder:7b</option>
+              <option value="qwen3:8b">qwen3:8b</option>
+            </select>
+          </div>
+
+          <button class="btn-icon" id="btnSettings" title="ตั้งค่า Agent & Tools">⚙️</button>
+        </div>
+      </header>
+
+      <!-- Chat Messages -->
+      <section class="chat-container" id="chatContainer">
+        <div class="welcome-screen" id="welcomeScreen">
+          <div class="welcome-badge">MSC AI AGENT • POWERED BY QWEN ON COLAB</div>
+          <h2>สวัสดีครับ! พร้อมช่วยงานแบบ AI Agent</h2>
+          <p>
+            เชื่อมต่อกับ <strong>Ollama + Qwen</strong> ที่รันบน GPU ของ Google Colab
+            สามารถคิดวิเคราะห์ คำนวณ เขียนโค้ด สร้าง/อ่านไฟล์ใน Workspace และดึงข้อมูลจากเว็บไซต์ได้อัตโนมัติ
+          </p>
+
+          <div class="starter-grid">
+            <button class="starter-card" data-prompt="ตอนนี้เวลาเท่าไหร่แล้ว และช่วยคำนวณราคาสินค้า 18,500 บาท รวม VAT 7% พร้อมแสดงวิธีคิด">
+              <div class="starter-icon">🧮</div>
+              <div class="starter-title">เช็คเวลา + คำนวณแม่นยำ</div>
+              <div class="starter-desc">เรียกใช้เครื่องมือเวลาและเครื่องคิดเลขอัตโนมัติ</div>
+            </button>
+            <button class="starter-card" data-prompt="ช่วยสร้างไฟล์ชื่อ welcome_msc.md ใน workspace สรุปความสามารถของ MSC AI AGENT เป็นภาษาไทยสวยๆ">
+              <div class="starter-icon">📝</div>
+              <div class="starter-title">สร้างไฟล์ใน Workspace</div>
+              <div class="starter-desc">ให้ Agent เขียนและบันทึกไฟล์ลงเครื่องโดยตรง</div>
+            </button>
+            <button class="starter-card" data-prompt="ช่วยเขียนสคริปต์ Python สำหรับวิเคราะห์ข้อมูลยอดขาย CSV พร้อมกราฟ แล้วบันทึกเป็นไฟล์ sales_analysis.py ใน workspace">
+              <div class="starter-icon">💻</div>
+              <div class="starter-title">Coding Agent (Qwen)</div>
+              <div class="starter-desc">เขียนโค้ดพร้อมจัดเก็บลงไฟล์ให้พร้อมใช้งาน</div>
+            </button>
+            <button class="starter-card" data-prompt="ตรวจสอบว่าใน workspace มีไฟล์อะไรบ้าง แล้วสรุปให้ฟังสั้นๆ">
+              <div class="starter-icon">📂</div>
+              <div class="starter-title">สำรวจไฟล์ Workspace</div>
+              <div class="starter-desc">อ่านและวิเคราะห์ไฟล์ที่มีอยู่ในโปรเจกต์</div>
+            </button>
+          </div>
+        </div>
+
+        <div class="messages-list" id="messagesList"></div>
+      </section>
+
+      <!-- Live Agent Status Bar -->
+      <div class="agent-status-bar hidden" id="agentStatusBar">
+        <span class="spinner"></span>
+        <span id="agentStatusText">กำลังทำงาน...</span>
+      </div>
+
+      <!-- Input Composer -->
+      <footer class="composer-wrap">
+        <div class="composer">
+          <textarea
+            id="promptInput"
+            rows="1"
+            placeholder="พิมพ์คำสั่งให้ MSC AI AGENT ทำอะไรดี... (Enter เพื่อส่ง, Shift+Enter ขึ้นบรรทัดใหม่)"
+          ></textarea>
+          <div class="composer-actions">
+            <button class="btn-stop hidden" id="btnStop" title="หยุดการตอบ">■ หยุด</button>
+            <button class="btn-send" id="btnSend" title="ส่งข้อความ">ส่ง ➤</button>
+          </div>
+        </div>
+        <div class="composer-meta">
+          <span id="activeToolsBadge">Tools: 6 เปิดใช้งาน</span>
+          <button class="link-btn" id="btnExportChat">ดาวน์โหลดแชท (.md)</button>
+        </div>
+      </footer>
+    </main>
+  </div>
+
+  <!-- Settings Modal -->
+  <div class="modal-backdrop hidden" id="settingsModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>⚙️ ตั้งค่า MSC AI AGENT</h3>
+        <button class="modal-close" data-close="settingsModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label>บทบาทสำเร็จรูป (Agent Persona)</label>
+          <div class="persona-chips">
+            <button class="chip" data-persona="general">🤖 ผู้ช่วยทั่วไป</button>
+            <button class="chip" data-persona="coder">💻 โปรแกรมเมอร์</button>
+            <button class="chip" data-persona="analyst">📊 นักวิเคราะห์ข้อมูล</button>
+            <button class="chip" data-persona="writer">✍️ นักเขียนภาษาไทย</button>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="systemPromptInput">System Prompt</label>
+          <textarea id="systemPromptInput" rows="4"></textarea>
+        </div>
+
+        <div class="form-group">
+          <label for="temperatureInput">
+            Temperature (ความสร้างสรรค์): <strong id="temperatureValue">0.4</strong>
+          </label>
+          <input type="range" id="temperatureInput" min="0" max="1" step="0.1" value="0.4" />
+        </div>
+
+        <div class="form-group">
+          <label>เครื่องมือของ AI Agent (Tools)</label>
+          <div class="tools-grid" id="toolsCheckboxes"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-secondary" data-close="settingsModal">ปิด</button>
+        <button class="btn-primary" id="btnSaveSettings">บันทึกการตั้งค่า</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Colab Guide Modal -->
+  <div class="modal-backdrop hidden" id="guideModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>📘 วิธีเชื่อมต่อ Ollama + Qwen จาก Google Colab</h3>
+        <button class="modal-close" data-close="guideModal">✕</button>
+      </div>
+      <div class="modal-body guide-content">
+        <ol>
+          <li>เปิด <a href="https://colab.research.google.com/" target="_blank" rel="noopener">Google Colab</a> แล้วอัปโหลดไฟล์ <code>colab/MSC_Ollama_Qwen_Server.ipynb</code> จากโฟลเดอร์โปรเจกต์นี้</li>
+          <li>เปลี่ยน Runtime เป็น GPU: ไปที่เมนู <strong>Runtime → Change runtime type → T4 GPU → Save</strong></li>
+          <li>รันทุก Cell ตามลำดับ (Step 1 ถึง Step 4) โดยเลือกโมเดล Qwen ที่ต้องการ (แนะนำ <code>qwen2.5:7b</code>)</li>
+          <li>ใน Step 4 ระบบจะสร้างลิงก์ <code>https://xxxx.trycloudflare.com</code> ให้คัดลอกลิงก์นั้นมาวางในช่องด้านบนของ <strong>MSC AI AGENT</strong> แล้วกด <strong>เชื่อมต่อ</strong></li>
+          <li>เปิดแท็บ Colab ค้างไว้ระหว่างใช้งาน เมื่อเชื่อมต่อสำเร็จ รายชื่อโมเดล Qwen จะโหลดขึ้นมาให้อัตโนมัติ</li>
+        </ol>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-primary" data-close="guideModal">เข้าใจแล้ว</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
