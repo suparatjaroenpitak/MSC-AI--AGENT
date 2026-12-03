@@ -1,5 +1,5 @@
 {
-  "ollamaUrl": "https://execute-hero-implementing-sudden.trycloudflare.com",
+  "ollamaUrl": "https://api.trycloudflare.com",
   "model": "qwen3:8b",
   "temperature": 0.4,
   "systemPrompt": "คุณคือ MSC AI AGENT ผู้ช่วย AI อัจฉริยะที่ขับเคลื่อนด้วยโมเดล Qwen ผ่าน Ollama บน Google Colab\n- ตอบคำถามเป็นภาษาไทยอย่างสุภาพ ชัดเจน และเป็นระบบ (หรือตามภาษาที่ผู้ใช้ถาม)\n- หากงานต้องใช้ข้อมูลเวลาปัจจุบัน การคำนวณ การจัดการไฟล์ใน Workspace หรือการอ่านหน้าเว็บ ให้เรียกใช้เครื่องมือ (Tools) ที่มีอยู่อย่างเหมาะสม\n- เมื่อสร้างหรือแก้ไขไฟล์เสร็จ ให้แจ้งชื่อไฟล์และสรุปผลลัพธ์ให้ผู้ใช้ทราบชัดเจน",
