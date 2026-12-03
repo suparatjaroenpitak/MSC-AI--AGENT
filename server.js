@@ -231,8 +231,11 @@ async function streamOllamaTurn({ baseUrl, model, messages, tools, temperature, 
     model,
     messages,
     stream: true,
+    keep_alive: '30m',
     options: {
-      temperature: typeof temperature === 'number' ? temperature : 0.4
+      temperature: typeof temperature === 'number' ? temperature : 0.4,
+      num_ctx: 4096,
+      num_predict: 1024
     }
   };
   if (tools && tools.length > 0) {
@@ -248,6 +251,14 @@ async function streamOllamaTurn({ baseUrl, model, messages, tools, temperature, 
 
   if (!resp.ok) {
     const errText = await resp.text().catch(() => '');
+    if (resp.status === 524) {
+      const err = new Error(
+        'Cloudflare 524 Timeout: โมเดลบน Colab ใช้เวลาคิดเกิน 120 วินาที (มักเกิดเมื่อรันบน CPU หรือเปิด Tools พร้อมกันหลายตัว) — แนะนำ: กด ⚙️ ปิด Tools ที่ยังไม่ใช้ หรือเปลี่ยนเป็นโมเดลที่เบาลง (เช่น qwen2.5:0.5b / qwen2.5:1.5b) หรือสลับ Colab เป็น GPU T4'
+      );
+      err.status = 524;
+      err.rawBody = errText;
+      throw err;
+    }
     const err = new Error(`Ollama Error (${resp.status}): ${errText.slice(0, 300)}`);
     err.status = resp.status;
     err.rawBody = errText;
@@ -345,9 +356,10 @@ async function handleAgentChat(req, res) {
     content: `${(systemPrompt || DEFAULT_SYSTEM_PROMPT).trim()}\n${projectContextLine}`
   });
 
-  for (const m of history) {
+  const recentHistory = history.slice(-10);
+  for (const m of recentHistory) {
     if (m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string') {
-      conversation.push({ role: m.role, content: m.content });
+      conversation.push({ role: m.role, content: m.content.slice(0, 4000) });
     }
   }
 
@@ -443,10 +455,11 @@ async function handleAgentChat(req, res) {
 
           sendSSE(res, 'tool_result', stepRecord);
 
+          const serializedOutput = JSON.stringify(stepRecord.output);
           conversation.push({
             role: 'tool',
             tool_name: toolName,
-            content: JSON.stringify(stepRecord.output)
+            content: serializedOutput.length > 4500 ? serializedOutput.slice(0, 4500) + '... [truncated]' : serializedOutput
           });
         }
         continue;
