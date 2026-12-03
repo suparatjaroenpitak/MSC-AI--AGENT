@@ -61,7 +61,22 @@ const el = {
   temperatureInput: document.getElementById('temperatureInput'),
   temperatureValue: document.getElementById('temperatureValue'),
   toolsCheckboxes: document.getElementById('toolsCheckboxes'),
-  btnSaveSettings: document.getElementById('btnSaveSettings')
+  btnSaveSettings: document.getElementById('btnSaveSettings'),
+  activeProjectName: document.getElementById('activeProjectName'),
+  activeProjectPath: document.getElementById('activeProjectPath'),
+  gitBranchBadge: document.getElementById('gitBranchBadge'),
+  btnOpenProjectModal: document.getElementById('btnOpenProjectModal'),
+  projectModal: document.getElementById('projectModal'),
+  localPathInput: document.getElementById('localPathInput'),
+  btnSelectLocal: document.getElementById('btnSelectLocal'),
+  btnResetWorkspace: document.getElementById('btnResetWorkspace'),
+  githubUrlInput: document.getElementById('githubUrlInput'),
+  githubBranchInput: document.getElementById('githubBranchInput'),
+  githubTokenInput: document.getElementById('githubTokenInput'),
+  btnCloneGithub: document.getElementById('btnCloneGithub'),
+  githubCloneStatus: document.getElementById('githubCloneStatus'),
+  recentProjectsWrap: document.getElementById('recentProjectsWrap'),
+  recentProjectsList: document.getElementById('recentProjectsList')
 };
 
 function escapeHtml(str) {
@@ -337,6 +352,102 @@ async function connectColab(silent = false) {
   }
 }
 
+async function refreshProjectInfo() {
+  try {
+    const resp = await fetch('/api/project');
+    const data = await resp.json();
+    const root = data.projectRoot || '';
+    const parts = root.replace(/\\/g, '/').split('/').filter(Boolean);
+    el.activeProjectName.textContent = parts[parts.length - 1] || 'agent_workspace';
+    el.activeProjectPath.textContent = root;
+    el.activeProjectPath.title = root;
+    el.localPathInput.value = root;
+
+    if (data.git && data.git.isGitRepo && data.git.branch) {
+      el.gitBranchBadge.textContent = `⎇ ${data.git.branch}`;
+      el.gitBranchBadge.classList.remove('hidden');
+    } else {
+      el.gitBranchBadge.classList.add('hidden');
+    }
+
+    const recent = data.recentProjects || [];
+    el.recentProjectsList.innerHTML = '';
+    if (recent.length === 0) {
+      el.recentProjectsWrap.classList.add('hidden');
+    } else {
+      el.recentProjectsWrap.classList.remove('hidden');
+      for (const p of recent) {
+        const btn = document.createElement('button');
+        btn.className = 'recent-project-btn';
+        btn.textContent = p;
+        btn.title = p;
+        btn.addEventListener('click', () => selectLocalProject(p));
+        el.recentProjectsList.appendChild(btn);
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+async function selectLocalProject(targetPath, reset = false) {
+  try {
+    const resp = await fetch('/api/project/select', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(reset ? { reset: true } : { path: targetPath })
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) {
+      throw new Error(data.error || 'ไม่สามารถเปิดโฟลเดอร์นี้ได้');
+    }
+    state.config.projectRoot = data.projectRoot;
+    await Promise.all([refreshProjectInfo(), refreshWorkspace()]);
+    el.projectModal.classList.add('hidden');
+  } catch (err) {
+    alert(`เปิดโปรเจกต์ไม่สำเร็จ:\n${err.message}`);
+  }
+}
+
+async function cloneGithubProject() {
+  const repoUrl = el.githubUrlInput.value.trim();
+  if (!repoUrl) {
+    alert('กรุณาใส่ GitHub Repo URL หรือ owner/repo');
+    return;
+  }
+  el.btnCloneGithub.disabled = true;
+  el.githubCloneStatus.className = 'clone-status';
+  el.githubCloneStatus.textContent = '⏳ กำลัง Clone / Pull โค้ดจาก GitHub...';
+
+  try {
+    const resp = await fetch('/api/github/clone', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        repoUrl,
+        branch: el.githubBranchInput.value.trim(),
+        githubToken: el.githubTokenInput.value.trim()
+      })
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) {
+      throw new Error(data.error || 'Clone ไม่สำเร็จ');
+    }
+    state.config.projectRoot = data.projectRoot;
+    el.githubCloneStatus.textContent = `✅ ${data.action === 'updated' ? 'อัปเดต' : 'Clone'} ${data.owner}/${data.repo} เรียบร้อยแล้ว!`;
+    await Promise.all([refreshProjectInfo(), refreshWorkspace()]);
+    setTimeout(() => {
+      el.projectModal.classList.add('hidden');
+      el.githubCloneStatus.classList.add('hidden');
+    }, 900);
+  } catch (err) {
+    el.githubCloneStatus.className = 'clone-status error';
+    el.githubCloneStatus.textContent = `❌ ${err.message}`;
+  } finally {
+    el.btnCloneGithub.disabled = false;
+  }
+}
+
 async function refreshWorkspace() {
   try {
     const resp = await fetch('/api/workspace');
@@ -540,10 +651,14 @@ async function sendMessage(overrideText) {
               <pre>Input:\n${escapeHtml(JSON.stringify(data.arguments || {}, null, 2))}\n\nOutput:\n${escapeHtml(JSON.stringify(data.output || {}, null, 2))}</pre>
             `;
           }
-          if (data.name === 'write_workspace_file') {
+          if (data.name === 'write_workspace_file' || data.name === 'edit_workspace_file') {
             refreshWorkspace();
           }
           scrollToBottom();
+        } else if (eventName === 'project_changed') {
+          state.config.projectRoot = data.projectRoot;
+          refreshProjectInfo();
+          refreshWorkspace();
         } else if (eventName === 'error') {
           assistantMsg.error = data.error;
           contentDiv.innerHTML = `<div class="error-box">❌ ${escapeHtml(data.error)}</div>`;
@@ -651,6 +766,18 @@ el.btnSettings.addEventListener('click', () => {
 el.btnOpenGuide.addEventListener('click', () => {
   el.guideModal.classList.remove('hidden');
 });
+el.btnOpenProjectModal.addEventListener('click', () => {
+  refreshProjectInfo();
+  el.githubCloneStatus.classList.add('hidden');
+  el.projectModal.classList.remove('hidden');
+});
+el.btnSelectLocal.addEventListener('click', () => {
+  const p = el.localPathInput.value.trim();
+  if (!p) return alert('กรุณาใส่ Path ของโฟลเดอร์โปรเจกต์บนเครื่อง');
+  selectLocalProject(p, false);
+});
+el.btnResetWorkspace.addEventListener('click', () => selectLocalProject('', true));
+el.btnCloneGithub.addEventListener('click', cloneGithubProject);
 document.querySelectorAll('[data-close]').forEach((btn) => {
   btn.addEventListener('click', () => {
     document.getElementById(btn.getAttribute('data-close')).classList.add('hidden');
@@ -713,6 +840,7 @@ async function init() {
   updateToolsBadge();
   renderChatList();
   renderMessages();
+  refreshProjectInfo();
   refreshWorkspace();
 
   if (state.config.ollamaUrl) {

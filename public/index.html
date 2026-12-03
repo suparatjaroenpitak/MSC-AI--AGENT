@@ -32,11 +32,19 @@
 
       <div class="sidebar-section workspace-section">
         <div class="section-title-row">
-          <span class="section-title">ไฟล์ใน Workspace</span>
+          <span class="section-title">โปรเจกต์ที่กำลังใช้งาน</span>
           <button class="icon-btn-sm" id="btnRefreshWorkspace" title="รีเฟรชรายการไฟล์">↻</button>
         </div>
+        <div class="active-project-card" id="activeProjectCard">
+          <div class="project-name-row">
+            <span class="project-name" id="activeProjectName">agent_workspace</span>
+            <span class="git-badge hidden" id="gitBranchBadge">main</span>
+          </div>
+          <div class="project-path" id="activeProjectPath" title="">...</div>
+          <button class="btn-secondary full-width btn-sm" id="btnOpenProjectModal">📂 เลือก Local / GitHub Repo</button>
+        </div>
         <div class="workspace-list" id="workspaceList">
-          <div class="empty-hint">ยังไม่มีไฟล์ใน agent_workspace</div>
+          <div class="empty-hint">ยังไม่มีไฟล์ในโปรเจกต์</div>
         </div>
       </div>
 
@@ -90,25 +98,25 @@
           </p>
 
           <div class="starter-grid">
-            <button class="starter-card" data-prompt="ตอนนี้เวลาเท่าไหร่แล้ว และช่วยคำนวณราคาสินค้า 18,500 บาท รวม VAT 7% พร้อมแสดงวิธีคิด">
-              <div class="starter-icon">🧮</div>
-              <div class="starter-title">เช็คเวลา + คำนวณแม่นยำ</div>
-              <div class="starter-desc">เรียกใช้เครื่องมือเวลาและเครื่องคิดเลขอัตโนมัติ</div>
-            </button>
-            <button class="starter-card" data-prompt="ช่วยสร้างไฟล์ชื่อ welcome_msc.md ใน workspace สรุปความสามารถของ MSC AI AGENT เป็นภาษาไทยสวยๆ">
-              <div class="starter-icon">📝</div>
-              <div class="starter-title">สร้างไฟล์ใน Workspace</div>
-              <div class="starter-desc">ให้ Agent เขียนและบันทึกไฟล์ลงเครื่องโดยตรง</div>
-            </button>
-            <button class="starter-card" data-prompt="ช่วยเขียนสคริปต์ Python สำหรับวิเคราะห์ข้อมูลยอดขาย CSV พร้อมกราฟ แล้วบันทึกเป็นไฟล์ sales_analysis.py ใน workspace">
-              <div class="starter-icon">💻</div>
-              <div class="starter-title">Coding Agent (Qwen)</div>
-              <div class="starter-desc">เขียนโค้ดพร้อมจัดเก็บลงไฟล์ให้พร้อมใช้งาน</div>
-            </button>
-            <button class="starter-card" data-prompt="ตรวจสอบว่าใน workspace มีไฟล์อะไรบ้าง แล้วสรุปให้ฟังสั้นๆ">
+            <button class="starter-card" data-prompt="ช่วยสำรวจโครงสร้างไฟล์ทั้งหมดในโปรเจกต์ปัจจุบัน พร้อมเช็ค git status และสรุปภาพรวมให้ฟังหน่อย">
               <div class="starter-icon">📂</div>
-              <div class="starter-title">สำรวจไฟล์ Workspace</div>
-              <div class="starter-desc">อ่านและวิเคราะห์ไฟล์ที่มีอยู่ในโปรเจกต์</div>
+              <div class="starter-title">วิเคราะห์ Local Project</div>
+              <div class="starter-desc">อ่านโครงสร้างไฟล์ + Git status ของโปรเจกต์บนเครื่อง</div>
+            </button>
+            <button class="starter-card" data-prompt="ช่วยดูข้อมูล GitHub repo นี้ให้หน่อย: https://github.com/ollama/ollama สรุปจุดเด่นและโครงสร้างหลัก">
+              <div class="starter-icon">🐙</div>
+              <div class="starter-title">วิเคราะห์ GitHub Repo</div>
+              <div class="starter-desc">ดึง README & โครงสร้างจาก GitHub API หรือ Clone ลงเครื่อง</div>
+            </button>
+            <button class="starter-card" data-prompt="ช่วยค้นหาไฟล์โค้ดหลักในโปรเจกต์นี้ ตรวจหาจุดที่ควรปรับปรุงหรือบั๊กที่อาจเกิดขึ้น">
+              <div class="starter-icon">🔍</div>
+              <div class="starter-title">Code Review & Search</div>
+              <div class="starter-desc">ค้นหาโค้ด อ่านไฟล์ และเสนอการแก้ไขแบบ Patch</div>
+            </button>
+            <button class="starter-card" data-prompt="ช่วยสร้างไฟล์ README_SUMMARY.md สรุปการทำงานของโปรเจกต์นี้เป็นภาษาไทยอย่างละเอียด">
+              <div class="starter-icon">📝</div>
+              <div class="starter-title">เขียนเอกสาร / แก้ไขโค้ด</div>
+              <div class="starter-desc">สร้างหรือแก้ไขไฟล์ในโปรเจกต์และรันคำสั่งตรวจสอบ</div>
             </button>
           </div>
         </div>
@@ -181,6 +189,50 @@
       <div class="modal-footer">
         <button class="btn-secondary" data-close="settingsModal">ปิด</button>
         <button class="btn-primary" id="btnSaveSettings">บันทึกการตั้งค่า</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Project & GitHub Modal -->
+  <div class="modal-backdrop hidden" id="projectModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>📂 เชื่อมต่อ Local Project หรือ GitHub Repo</h3>
+        <button class="modal-close" data-close="projectModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label for="localPathInput">💻 1. เปิดโฟลเดอร์ Local Project บนเครื่อง</label>
+          <div class="inline-form">
+            <input type="text" id="localPathInput" placeholder="เช่น D:\Projects\my-app หรือ C:\Users\Name\repo" />
+            <button class="btn-primary" id="btnSelectLocal">เปิดโฟลเดอร์</button>
+          </div>
+          <div class="helper-row">
+            <span class="helper-text">Agent จะอ่าน/ค้นหา/แก้ไขไฟล์และเช็ค Git ในโฟลเดอร์นี้</span>
+            <button class="link-btn" id="btnResetWorkspace">กลับไป agent_workspace</button>
+          </div>
+        </div>
+
+        <hr class="modal-divider" />
+
+        <div class="form-group">
+          <label for="githubUrlInput">🐙 2. Clone & เปิดใช้งานจาก GitHub Repository</label>
+          <input type="text" id="githubUrlInput" placeholder="เช่น https://github.com/owner/repo หรือ owner/repo" />
+          <div class="inline-form">
+            <input type="text" id="githubBranchInput" placeholder="Branch (ไม่ใส่ก็ได้ = default)" />
+            <input type="password" id="githubTokenInput" placeholder="GitHub Token (เฉพาะ Private Repo)" />
+          </div>
+          <button class="btn-primary full-width" id="btnCloneGithub">⬇️ Clone / Pull จาก GitHub แล้วเปิดใช้งาน</button>
+          <div id="githubCloneStatus" class="clone-status hidden"></div>
+        </div>
+
+        <div class="form-group" id="recentProjectsWrap">
+          <label>🕒 โปรเจกต์ที่เปิดล่าสุด</label>
+          <div class="recent-projects-list" id="recentProjectsList"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-secondary" data-close="projectModal">ปิด</button>
       </div>
     </div>
   </div>

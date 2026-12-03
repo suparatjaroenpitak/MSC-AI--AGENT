@@ -7,7 +7,11 @@ const { URL } = require('url');
 const {
   WORKSPACE_DIR,
   ensureWorkspace,
+  getActiveRoot,
   resolveSafePath,
+  listProjectFiles,
+  cloneGitHubRepo,
+  getGitInfo,
   getToolDefinitions,
   getToolMetadata,
   executeTool
@@ -21,20 +25,29 @@ const CHATS_FILE = path.join(DATA_DIR, 'chats.json');
 
 const DEFAULT_SYSTEM_PROMPT = `คุณคือ MSC AI AGENT ผู้ช่วย AI อัจฉริยะที่ขับเคลื่อนด้วยโมเดล Qwen ผ่าน Ollama บน Google Colab
 - ตอบคำถามเป็นภาษาไทยอย่างสุภาพ ชัดเจน และเป็นระบบ (หรือตามภาษาที่ผู้ใช้ถาม)
-- หากงานต้องใช้ข้อมูลเวลาปัจจุบัน การคำนวณ การจัดการไฟล์ใน Workspace หรือการอ่านหน้าเว็บ ให้เรียกใช้เครื่องมือ (Tools) ที่มีอยู่อย่างเหมาะสม
-- เมื่อสร้างหรือแก้ไขไฟล์เสร็จ ให้แจ้งชื่อไฟล์และสรุปผลลัพธ์ให้ผู้ใช้ทราบชัดเจน`;
+- คุณสามารถทำงานกับโปรเจกต์ Local บนเครื่อง และ GitHub Repository ได้โดยใช้เครื่องมือที่มี (list_workspace_files, search_in_project, read_workspace_file, write_workspace_file, edit_workspace_file, git_status_and_diff, github_inspect_repo, git_clone_repo, run_project_command)
+- ก่อนแก้โค้ดหรือสรุปโปรเจกต์ ให้ตรวจสอบโครงสร้างไฟล์และอ่านไฟล์จริงเสมอ`;
 
 const DEFAULT_CONFIG = {
   ollamaUrl: '',
   model: 'qwen2.5:7b',
   temperature: 0.4,
   systemPrompt: DEFAULT_SYSTEM_PROMPT,
+  projectRoot: WORKSPACE_DIR,
+  recentProjects: [],
+  githubToken: '',
   enabledTools: [
-    'get_current_time',
-    'calculate',
     'list_workspace_files',
+    'search_in_project',
     'read_workspace_file',
     'write_workspace_file',
+    'edit_workspace_file',
+    'git_status_and_diff',
+    'github_inspect_repo',
+    'git_clone_repo',
+    'run_project_command',
+    'get_current_time',
+    'calculate',
     'fetch_webpage'
   ]
 };
@@ -56,7 +69,14 @@ function readConfig() {
   ensureStorage();
   try {
     const raw = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
-    return { ...DEFAULT_CONFIG, ...raw };
+    const merged = { ...DEFAULT_CONFIG, ...raw };
+    if (!merged.projectRoot || !fs.existsSync(merged.projectRoot)) {
+      merged.projectRoot = WORKSPACE_DIR;
+    }
+    if (!Array.isArray(merged.recentProjects)) {
+      merged.recentProjects = [];
+    }
+    return merged;
   } catch {
     return { ...DEFAULT_CONFIG };
   }
@@ -70,6 +90,16 @@ function writeConfig(nextConfig) {
   }
   fs.writeFileSync(CONFIG_FILE, JSON.stringify(merged, null, 2), 'utf8');
   return merged;
+}
+
+function setActiveProjectRoot(targetPath) {
+  const resolved = path.resolve(targetPath || WORKSPACE_DIR);
+  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+    throw new Error(`ไม่พบโฟลเดอร์โปรเจกต์: ${resolved}`);
+  }
+  const cfg = readConfig();
+  const recent = [resolved, ...(cfg.recentProjects || []).filter((p) => p.toLowerCase() !== resolved.toLowerCase())].slice(0, 10);
+  return writeConfig({ projectRoot: resolved, recentProjects: recent });
 }
 
 function readChats() {
@@ -172,7 +202,7 @@ async function testOllamaConnection(rawUrl) {
         version = verJson.version || 'unknown';
       }
     } catch {
-      // ignore version error
+      // ignore
     }
 
     const models = Array.isArray(tagsJson.models)
@@ -185,13 +215,7 @@ async function testOllamaConnection(rawUrl) {
         }))
       : [];
 
-    return {
-      ok: true,
-      url: baseUrl,
-      version,
-      latencyMs,
-      models
-    };
+    return { ok: true, url: baseUrl, version, latencyMs, models };
   } catch (err) {
     if (err.name === 'AbortError') {
       throw new Error('หมดเวลาเชื่อมต่อ (Timeout 15s) กรุณาตรวจสอบว่า Colab Tunnel ยังเปิดทำงานอยู่');
@@ -273,12 +297,7 @@ async function streamOllamaTurn({ baseUrl, model, messages, tools, temperature, 
     }
   }
 
-  return {
-    role: 'assistant',
-    content,
-    thinking,
-    tool_calls: toolCalls
-  };
+  return { role: 'assistant', content, thinking, tool_calls: toolCalls };
 }
 
 async function handleAgentChat(req, res) {
@@ -296,6 +315,7 @@ async function handleAgentChat(req, res) {
   const temperature = typeof body.temperature === 'number' ? body.temperature : config.temperature;
   const enabledTools = Array.isArray(body.enabledTools) ? body.enabledTools : config.enabledTools;
   const history = Array.isArray(body.messages) ? body.messages : [];
+  let activeProjectRoot = getActiveRoot({ projectRoot: body.projectRoot || config.projectRoot });
 
   if (!baseUrl) {
     return sendJson(res, 400, { error: 'ยังไม่ได้ตั้งค่า Colab Ollama URL กรุณาใส่ URL จาก Google Colab ก่อนใช้งาน' });
@@ -312,17 +332,26 @@ async function handleAgentChat(req, res) {
   req.on('close', () => abortController.abort());
 
   let tools = getToolDefinitions(enabledTools);
+  const gitInfo = await getGitInfo(activeProjectRoot).catch(() => ({ isGitRepo: false }));
+  const projectContextLine = [
+    `\n[Active Project Context]`,
+    `- Project Root: ${activeProjectRoot}`,
+    gitInfo.isGitRepo ? `- Git Branch: ${gitInfo.branch} | Remote: ${gitInfo.remote || 'local only'}` : `- Git: Not a git repository`
+  ].join('\n');
+
   const conversation = [];
-  if (systemPrompt && systemPrompt.trim()) {
-    conversation.push({ role: 'system', content: systemPrompt.trim() });
-  }
+  conversation.push({
+    role: 'system',
+    content: `${(systemPrompt || DEFAULT_SYSTEM_PROMPT).trim()}\n${projectContextLine}`
+  });
+
   for (const m of history) {
     if (m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string') {
       conversation.push({ role: m.role, content: m.content });
     }
   }
 
-  const maxSteps = 8;
+  const maxSteps = 10;
   const agentSteps = [];
   let finalText = '';
   let finalThinking = '';
@@ -393,7 +422,16 @@ async function handleAgentChat(req, res) {
           sendSSE(res, 'status', { step, text: `กำลังเรียกใช้เครื่องมือ: ${toolName}...` });
           sendSSE(res, 'tool_call', { step, name: toolName, arguments: toolArgs });
 
-          const execResult = await executeTool(toolName, toolArgs);
+          const execResult = await executeTool(toolName, toolArgs, {
+            projectRoot: activeProjectRoot,
+            githubToken: config.githubToken || '',
+            onProjectRootChanged: (newRoot) => {
+              activeProjectRoot = newRoot;
+              setActiveProjectRoot(newRoot);
+              sendSSE(res, 'project_changed', { projectRoot: newRoot });
+            }
+          });
+
           const stepRecord = {
             step,
             name: toolName,
@@ -470,12 +508,11 @@ const server = http.createServer(async (req, res) => {
   const pathname = parsedUrl.pathname;
 
   try {
-    // Health endpoint
     if (req.method === 'GET' && pathname === '/api/health') {
-      return sendJson(res, 200, { app: 'MSC AI AGENT', status: 'ok', version: '1.0.0' });
+      return sendJson(res, 200, { app: 'MSC AI AGENT', status: 'ok', version: '1.1.0' });
     }
 
-    // Config endpoints
+    // Config
     if (req.method === 'GET' && pathname === '/api/config') {
       return sendJson(res, 200, readConfig());
     }
@@ -483,6 +520,49 @@ const server = http.createServer(async (req, res) => {
       const body = await readRequestBody(req);
       const updated = writeConfig(body);
       return sendJson(res, 200, updated);
+    }
+
+    // Active Local Project & GitHub Repo endpoints
+    if (req.method === 'GET' && pathname === '/api/project') {
+      const cfg = readConfig();
+      const root = getActiveRoot(cfg);
+      const git = await getGitInfo(root);
+      return sendJson(res, 200, {
+        projectRoot: root,
+        defaultWorkspace: WORKSPACE_DIR,
+        isDefault: path.resolve(root).toLowerCase() === path.resolve(WORKSPACE_DIR).toLowerCase(),
+        git,
+        recentProjects: cfg.recentProjects || []
+      });
+    }
+    if (req.method === 'POST' && pathname === '/api/project/select') {
+      const body = await readRequestBody(req);
+      const target = body.reset ? WORKSPACE_DIR : String(body.path || '').trim();
+      const updated = setActiveProjectRoot(target);
+      const git = await getGitInfo(updated.projectRoot);
+      return sendJson(res, 200, {
+        ok: true,
+        projectRoot: updated.projectRoot,
+        git,
+        recentProjects: updated.recentProjects
+      });
+    }
+    if (req.method === 'POST' && pathname === '/api/github/clone') {
+      const body = await readRequestBody(req);
+      const cfg = readConfig();
+      const result = await cloneGitHubRepo(body.repoUrl, {
+        branch: body.branch || '',
+        githubToken: body.githubToken || cfg.githubToken || ''
+      });
+      const updated = setActiveProjectRoot(result.path);
+      const git = await getGitInfo(result.path);
+      return sendJson(res, 200, {
+        ok: true,
+        ...result,
+        projectRoot: updated.projectRoot,
+        git,
+        recentProjects: updated.recentProjects
+      });
     }
 
     // Ollama Colab connection test
@@ -497,14 +577,18 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { tools: getToolMetadata() });
     }
 
-    // Workspace files listing & download
+    // Project / Workspace files listing & preview
     if (req.method === 'GET' && pathname === '/api/workspace') {
-      const out = await executeTool('list_workspace_files', {});
-      return sendJson(res, 200, out.ok ? out.result : { count: 0, files: [] });
+      const cfg = readConfig();
+      const root = getActiveRoot(cfg);
+      const listing = listProjectFiles(root, { maxFiles: 120 });
+      return sendJson(res, 200, listing);
     }
     if (req.method === 'GET' && pathname === '/api/workspace/file') {
+      const cfg = readConfig();
+      const root = getActiveRoot(cfg);
       const name = parsedUrl.searchParams.get('name');
-      const fullPath = resolveSafePath(name);
+      const fullPath = resolveSafePath(name, root);
       if (!fs.existsSync(fullPath)) {
         return sendJson(res, 404, { error: 'File not found' });
       }
@@ -557,8 +641,8 @@ const server = http.createServer(async (req, res) => {
 ensureStorage();
 server.listen(PORT, '127.0.0.1', () => {
   console.log('====================================================');
-  console.log('  🤖 MSC AI AGENT is running!');
+  console.log('  🤖 MSC AI AGENT v1.1 is running!');
   console.log(`  🌐 Open in browser: http://localhost:${PORT}`);
-  console.log(`  📁 Agent Workspace: ${WORKSPACE_DIR}`);
+  console.log(`  📁 Active Project : ${readConfig().projectRoot}`);
   console.log('====================================================');
 });
